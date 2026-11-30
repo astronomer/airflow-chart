@@ -3,6 +3,10 @@
 ---
 version: 2.1
 
+orbs:
+  # Shared Octo STS commands: https://github.com/astronomer/.github#circleci
+  octo-sts: https://raw.githubusercontent.com/astronomer/.github/refs/heads/main/circleci/orbs/octo-sts.yml
+
 workflows:
   version: 2
   install-airflow-chart:
@@ -190,7 +194,6 @@ workflows:
 
       - release-public:
           context:
-            - github-repo
             - gcp-astronomer-prod
           requires:
             - approve-release-prod
@@ -344,9 +347,15 @@ commands:
         type: string
         default: "$NEXT_TAG"
     steps:
+      - octo-sts/fetch-token:
+          identity: circleci-airflow-chart-gh-release
       - run:
           name: Create a release on GitHub
           command: |
             set -xe
             # We can remove --debug after we are happy with it
-            astronomer-ci --debug publish-github-release --github-repository "$CIRCLE_PROJECT_REPONAME" --github-organization "$CIRCLE_PROJECT_USERNAME" --commitish "$CIRCLE_SHA1"
+            # astronomer-ci reads its token from GITHUB_TOKEN. The token is minted for this
+            # job and CircleCI does not mask it, so keep it out of the xtrace.
+            set +x
+            GITHUB_TOKEN="$GH_TOKEN" astronomer-ci --debug publish-github-release --github-repository "$CIRCLE_PROJECT_REPONAME" --github-organization "$CIRCLE_PROJECT_USERNAME" --commitish "$CIRCLE_SHA1"
+      - octo-sts/revoke-token
