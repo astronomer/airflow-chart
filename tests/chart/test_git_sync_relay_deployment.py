@@ -48,8 +48,10 @@ class TestGitSyncRelayDeployment:
         assert c_by_name["git-daemon"]["image"].startswith("quay.io/astronomer/ap-git-daemon:")
         assert c_by_name["git-daemon"]["livenessProbe"]
         assert c_by_name["git-daemon"]["startupProbe"]
-        # git-sync has a hardcoded readinessProbe fallback (PINF-816) but no liveness fallback
-        # -- a restart can't fix a bad URL, so liveness stays customer-configurable-only.
+        # git-sync has a hardcoded readinessProbe fallback in poll mode (PINF-816) but no
+        # liveness fallback -- a restart can't fix a bad URL, so liveness stays
+        # customer-configurable-only. The readinessProbe fallback is poll-mode only; see
+        # test_gsr_deployment_webhook_mode_has_no_default_readiness_probe.
         assert "livenessProbe" not in c_by_name["git-sync"]
         assert c_by_name["git-sync"]["readinessProbe"] == {
             "httpGet": {"path": "/readyz", "port": 8000},
@@ -793,6 +795,51 @@ class TestGitSyncRelayDeployment:
         assert not git_dameon_env.get("GIT_SYNC_REPO_FETCH_MODE")
         assert not git_dameon_env.get("GIT_SYNC_WEBHOOK_SECRET")
         assert {"mountPath": "/tmp", "name": "tmp"} in c_by_name["git-sync"]["volumeMounts"]  # noqa: S108
+
+    def test_gsr_deployment_webhook_mode_readiness_probe_uses_healthz(self, kube_version):
+        """In webhook mode the default readinessProbe must hit /healthz, never /readyz.
+
+        /readyz 503s whenever the most recent sync failed. In webhook mode the inbound
+        webhook is the only sync trigger after startup, and it can only arrive via the
+        git-sync-relay Service, which drops NotReady pods from its endpoints. Gating
+        readiness on sync success therefore deadlocks the relay: one failed sync makes the
+        pod NotReady, the webhook can no longer be delivered, and nothing retries the sync
+        until the pod restarts. /healthz always returns 200 (sync health is an advisory
+        JSON field only), so a failed sync leaves the pod reachable and the next push
+        re-syncs. Poll mode keeps /readyz because its poll loop recovers on its own.
+        """
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only="templates/git-sync-relay/git-sync-relay-deployment.yaml",
+            values={"gitSyncRelay": {"enabled": True, "repoFetchMode": "webhook"}},
+        )
+
+        assert len(docs) == 1
+        c_by_name = get_containers_by_name(docs[0])
+        assert c_by_name["git-sync"]["readinessProbe"] == {
+            "httpGet": {"path": "/healthz", "port": 8000},
+            "initialDelaySeconds": 5,
+            "periodSeconds": 15,
+            "failureThreshold": 3,
+        }
+
+    def test_gsr_deployment_webhook_mode_honors_explicit_readiness_probe(self, kube_version):
+        """An explicitly configured readinessProbe is still respected in webhook mode."""
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only="templates/git-sync-relay/git-sync-relay-deployment.yaml",
+            values={
+                "gitSyncRelay": {
+                    "enabled": True,
+                    "repoFetchMode": "webhook",
+                    "gitSync": {"readinessProbe": readinessProbe},
+                },
+            },
+        )
+
+        assert len(docs) == 1
+        c_by_name = get_containers_by_name(docs[0])
+        assert readinessProbe == c_by_name["git-sync"]["readinessProbe"]
 
     def test_git_sync_server_deployment_with_sidecar_and_authproxy_enabled(self, kube_version):
         """Test git sync server deployment with sidecar components."""

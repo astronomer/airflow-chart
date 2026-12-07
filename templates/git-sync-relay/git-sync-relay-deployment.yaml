@@ -218,12 +218,54 @@ spec:
           {{- end }}
           {{- if .Values.gitSyncRelay.gitSync.readinessProbe }}
           readinessProbe: {{- tpl (toYaml .Values.gitSyncRelay.gitSync.readinessProbe) . | nindent 12 }}
+          {{- else if eq .Values.gitSyncRelay.repoFetchMode "webhook" }}
+          # WEBHOOK MODE: probe /healthz, NEVER /readyz.
+          #
+          # /readyz 503s whenever the most recent sync failed (relay server.py, PINF-816,
+          # since relay v0.5.2). In webhook mode that deadlocks the relay: a failed sync
+          # sets last_sync_success = False, /readyz goes red, the pod leaves the
+          # git-sync-relay Service endpoints -- and that Service is the only route an
+          # inbound webhook can take. Since the /webhook handler is the only sync trigger
+          # after startup (the schedule_initial_sync_retry backoff loop covers just the
+          # pod's first sync), nothing can ever clear the flag. The relay is stuck until
+          # it is restarted.
+          #
+          # /healthz reports sync health only as an advisory JSON field and always returns
+          # 200, so it cannot deadlock. It still fails on connection refused / timeout,
+          # which is precisely when the pod genuinely cannot receive a webhook, so a dead
+          # or hung server is still pulled from the Service. A failed sync now leaves the
+          # pod Ready and reachable, so the next push reaches /webhook and re-syncs -- no
+          # restart needed. /healthz also exists in every relay version, including ones
+          # predating /readyz.
+          #
+          # Initial-clone gating is NOT lost: in repoShareMode: git_daemon the git-daemon
+          # container's startupProbe already holds the pod NotReady until
+          # /git/.git/git-daemon-export-ok exists, and shared_volume mode has no 9418 to
+          # protect. failureThreshold: 3 (the k8s default) rather than poll mode's 1 --
+          # this is a process check, so single-probe blips should not evict the receiver.
+          #
+          # For an operator-facing "repo is stale" signal, alert on the relay's
+          # git_sync_ready_state gauge (1=ok, 2=failed, 3=retrying) or
+          # git_sync_relay_webhook_errors. Do not gate the receiver on it.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.gitSyncRelay.gitSync.webhookPort }}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            failureThreshold: 3
           {{- else }}
-          # /readyz reflects the most recent sync, so a bad Gitsync URL edit marks this pod
-          # NotReady instead of staying "ready" forever (PINF-816). Not a livenessProbe -- a
-          # restart can't fix a bad URL. failureThreshold: 1 (not the k8s default of 3): the
-          # sync itself already retries internally before /readyz ever flips, so no extra
-          # smoothing is needed here.
+          # POLL MODE: /readyz reflects the most recent sync, so a bad Gitsync URL edit
+          # marks this pod NotReady instead of staying "ready" forever (PINF-816). Safe
+          # here, unlike webhook mode (see above), because the poll loop re-syncs on its
+          # own and readiness recovers without any inbound request.
+          #
+          # Not a livenessProbe -- a restart can't fix a bad URL.
+          #
+          # failureThreshold: 1 (not the k8s default of 3) is deliberately tight, but note
+          # it is NOT smoothed by relay-side retries -- periodic poll syncs have no retry
+          # loop either, so a single transient failure flips this pod NotReady for up to
+          # repo.wait (60s) and takes git-daemon's port 9418 out of the Service with it.
           readinessProbe:
             httpGet:
               path: /readyz
