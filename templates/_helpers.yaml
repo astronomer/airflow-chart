@@ -140,7 +140,9 @@ proxy_set_header            X-Original-Method       $request_method;
 proxy_set_header            X-Real-IP               $remote_addr;
 proxy_set_header            X-Forwarded-For         $remote_addr;
 proxy_set_header            X-Auth-Request-Redirect $request_uri;
+{{- if not .Values.authSidecar.authCache.enabled }}
 proxy_buffering             off;
+{{- end }}
 proxy_buffer_size           4k;
 proxy_buffers               4 4k;
 proxy_request_buffering     on;
@@ -517,7 +519,12 @@ Auth cache settings for nginx auth location block
 {{- if .Values.authSidecar.authCache.enabled }}
 proxy_cache auth_cache;
 proxy_cache_key {{ .Values.authSidecar.authCache.key | quote }};
-proxy_cache_valid {{ .Values.authSidecar.authCache.duration }};
+{{- range $raw := splitList "," (.Values.authSidecar.authCache.duration | default "") }}
+{{- $clause := trim $raw }}
+{{- if $clause }}
+proxy_cache_valid {{ $clause }};
+{{- end }}
+{{- end }}
 proxy_cache_methods GET HEAD;
 proxy_buffering on;
 {{- end }}

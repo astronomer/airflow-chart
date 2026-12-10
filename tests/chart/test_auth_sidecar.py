@@ -1,4 +1,5 @@
 import pathlib
+import re
 
 import pytest
 
@@ -311,3 +312,54 @@ class TestAuthSidecar:
 
         nginx_conf = pathlib.Path("tests/chart/test_data/git-sync-relay-auth-sidecar-nginx-cache.conf").read_text()
         assert nginx_conf in docs[2]["data"]["nginx.conf"]
+
+    @pytest.mark.parametrize(
+        "duration,expected_directives",
+        [
+            (None, ["proxy_cache_valid 200 15m;", "proxy_cache_valid 401 403 1m;"]),
+            ("200 5s, 202 5s", ["proxy_cache_valid 200 5s;", "proxy_cache_valid 202 5s;"]),
+            ("200 15m", ["proxy_cache_valid 200 15m;"]),
+            (" 200 5s , , 401 403 1m , ", ["proxy_cache_valid 200 5s;", "proxy_cache_valid 401 403 1m;"]),
+            ("", []),
+        ],
+    )
+    def test_auth_sidecar_auth_cache_duration_clauses(self, kube_version, duration, expected_directives):
+        """Test authCache.duration splits comma-separated clauses into separate proxy_cache_valid directives"""
+        auth_cache = {"enabled": True}
+        if duration is not None:
+            auth_cache["duration"] = duration
+
+        docs = render_chart(
+            kube_version=kube_version,
+            values={"authSidecar": {"enabled": True, "authCache": auth_cache}},
+            show_only=["templates/webserver/webserver-auth-sidecar-configmap.yaml"],
+        )
+        assert len(docs) == 1
+        directives = re.findall(r"proxy_cache_valid\b[^\n]*", docs[0]["data"]["nginx.conf"])
+        assert directives == expected_directives
+
+    @pytest.mark.parametrize("auth_cache_enabled,expected_value", [(True, "on"), (False, "off")])
+    @pytest.mark.parametrize(
+        "template,extra_values",
+        [
+            ("templates/webserver/webserver-auth-sidecar-configmap.yaml", {}),
+            ("templates/api-server/api-server-auth-sidecar-configmap.yaml", {"airflow": {"airflowVersion": "3.0.0"}}),
+            ("templates/dag-deploy/dag-server-auth-sidecar-configmap.yaml", {"dagDeploy": {"enabled": True}}),
+            ("templates/flower/flower-auth-sidecar-configmap.yaml", {"airflow": {"executor": "CeleryExecutor"}}),
+        ],
+    )
+    def test_auth_sidecar_auth_location_single_proxy_buffering_directive(
+        self, kube_version, auth_cache_enabled, expected_value, template, extra_values
+    ):
+        """Test location = /auth emits exactly one proxy_buffering directive whether authCache is enabled or not"""
+        values = {
+            "authSidecar": {"enabled": True, "authCache": {"enabled": auth_cache_enabled}},
+            **extra_values,
+        }
+        docs = render_chart(kube_version=kube_version, values=values, show_only=[template])
+        assert len(docs) == 1
+
+        match = re.search(r"location\s+=\s+/auth\s*\{([^}]*)\}", docs[0]["data"]["nginx.conf"])
+        assert match is not None
+        buffering_directives = re.findall(r"proxy_buffering\s+(on|off);", match.group(1))
+        assert buffering_directives == [expected_value]
