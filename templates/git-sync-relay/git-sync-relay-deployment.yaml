@@ -132,18 +132,7 @@ spec:
           volumeMounts:
             - name: git-sync-home
               mountPath: /home/git-sync
-            {{- if .Values.gitSyncRelay.repo.sshPrivateKeySecretName }}
-            - name: git-secret
-              mountPath: /etc/git-secret/ssh
-              readOnly: true
-              subPath: gitSshKey
-            {{- if .Values.gitSyncRelay.repo.knownHosts }}
-            - name: {{ .Release.Name }}-git-sync-config
-              mountPath: /etc/git-secret/known_hosts
-              readOnly: true
-              subPath: known_hosts
-            {{- end }}
-            {{- end }}
+            {{- include "gitSyncRelay.sshVolumeMounts" . | nindent 12 }}
             {{- if and (eq $authType "https-pat") (ne $httpsSecret "") }}
             {{- /* Mount as a directory (no subPath) so kubelet propagates rotated
                    credentials without a pod restart (FR2.2). */}}
@@ -180,21 +169,7 @@ spec:
             - name: GIT_SYNC_WEBHOOK_SECRET
               value: "{{ .Values.gitSyncRelay.webhookSecretKey }}"
             {{- end }}
-            {{- if .Values.gitSyncRelay.repo.sshPrivateKeySecretName }}
-            - name: GIT_SYNC_SSH
-              value: "true"
-            - name: GIT_SSH_KEY_FILE
-              value: "/etc/git-secret/ssh"
-            {{- if .Values.gitSyncRelay.repo.knownHosts }}
-            - name: GIT_KNOWN_HOSTS
-              value: "true"
-            - name: GIT_SSH_KNOWN_HOSTS_FILE
-              value: "/etc/git-secret/known_hosts"
-            {{- else }}
-            - name: GIT_KNOWN_HOSTS
-              value: "false"
-            {{- end }}
-            {{- end }}
+            {{- include "gitSyncRelay.sshEnv" . | nindent 12 }}
             {{- if or (eq $authType "https-pat") (eq $authType "https-none") }}
             - name: GIT_SYNC_AUTH_TYPE
               value: "{{ $authType }}"

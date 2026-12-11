@@ -222,13 +222,8 @@ class TestGitSyncRelayDeployment:
         assert c_by_name["git-daemon"]["image"].startswith("quay.io/astronomer/ap-git-daemon:")
         assert c_by_name["git-sync"]["volumeMounts"] == [
             {"name": "git-sync-home", "mountPath": "/home/git-sync"},
-            {"name": "git-secret", "mountPath": "/etc/git-secret/ssh", "readOnly": True, "subPath": "gitSshKey"},
-            {
-                "name": "release-name-git-sync-config",
-                "mountPath": "/etc/git-secret/known_hosts",
-                "readOnly": True,
-                "subPath": "known_hosts",
-            },
+            {"name": "git-secret", "mountPath": "/etc/git-secret/ssh", "readOnly": True},
+            {"name": "release-name-git-sync-config", "mountPath": "/etc/git-secret/known-hosts", "readOnly": True},
             {"name": "git-repo-contents", "mountPath": "/git"},
             {"name": "tmp", "mountPath": "/tmp"},  # noqa: S108
         ]
@@ -239,9 +234,9 @@ class TestGitSyncRelayDeployment:
             "GIT_SYNC_DEPTH": "22",
             "GIT_SYNC_WAIT": "333",
             "GIT_SYNC_SSH": "true",
-            "GIT_SSH_KEY_FILE": "/etc/git-secret/ssh",
+            "GIT_SSH_KEY_FILE": "/etc/git-secret/ssh/gitSshKey",
             "GIT_KNOWN_HOSTS": "true",
-            "GIT_SSH_KNOWN_HOSTS_FILE": "/etc/git-secret/known_hosts",
+            "GIT_SSH_KNOWN_HOSTS_FILE": "/etc/git-secret/known-hosts/known_hosts",
             "GIT_SYNC_REPO_FETCH_MODE": "poll",
         }
         assert c_by_name["git-daemon"]["livenessProbe"]
@@ -311,6 +306,70 @@ class TestGitSyncRelayDeployment:
         c_by_name = get_containers_by_name(docs[0])
         https_mount = next(m for m in c_by_name["git-sync"]["volumeMounts"] if m["name"] == "git-https-secret")
         assert "subPath" not in https_mount
+
+    def test_gsr_deployment_ssh_mounts_have_no_subpath(self, kube_version):
+        """Regression guard: the SSH key Secret and the known_hosts ConfigMap must NOT be
+        mounted with subPath, so kubelet propagates a rotated key or edited known_hosts to the
+        running pod without a restart. The relay re-reads both files on every sync."""
+        values = {
+            "gitSyncRelay": {
+                "enabled": True,
+                "repo": {
+                    "url": "git@github.com:example/dags.git",
+                    "sshPrivateKeySecretName": "an-ssh-secret",
+                    "knownHosts": "github.com ssh-ed25519 AAAA",
+                    "auth": {"type": "ssh"},
+                },
+            }
+        }
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only="templates/git-sync-relay/git-sync-relay-deployment.yaml",
+            values=values,
+        )
+        c_by_name = get_containers_by_name(docs[0])
+        mounts = {m["name"]: m for m in c_by_name["git-sync"]["volumeMounts"]}
+        key_mount = mounts["git-secret"]
+        hosts_mount = mounts["release-name-git-sync-config"]
+        assert "subPath" not in key_mount
+        assert "subPath" not in hosts_mount
+        assert key_mount["readOnly"] is True
+        assert hosts_mount["readOnly"] is True
+
+        # Each env var must point at a file inside the directory its mount provides, and the
+        # file name must be the Secret / ConfigMap key.
+        env = get_env_vars_dict(c_by_name["git-sync"].get("env"))
+        assert env["GIT_SSH_KEY_FILE"] == f"{key_mount['mountPath']}/gitSshKey"
+        assert env["GIT_SSH_KNOWN_HOSTS_FILE"] == f"{hosts_mount['mountPath']}/known_hosts"
+
+    def test_gsr_deployment_ssh_without_known_hosts_mounts_only_the_key(self, kube_version):
+        """With an empty knownHosts the key is still mounted as a directory (no subPath), no
+        known_hosts mount or file env var is rendered, and GIT_KNOWN_HOSTS is false."""
+        values = {
+            "gitSyncRelay": {
+                "enabled": True,
+                "repo": {
+                    "url": "git@github.com:example/dags.git",
+                    "sshPrivateKeySecretName": "an-ssh-secret",
+                    "knownHosts": "",
+                    "auth": {"type": "ssh"},
+                },
+            }
+        }
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only="templates/git-sync-relay/git-sync-relay-deployment.yaml",
+            values=values,
+        )
+        c_by_name = get_containers_by_name(docs[0])
+        mounts = {m["name"]: m for m in c_by_name["git-sync"]["volumeMounts"]}
+        assert mounts["git-secret"] == {"name": "git-secret", "mountPath": "/etc/git-secret/ssh", "readOnly": True}
+        assert "release-name-git-sync-config" not in mounts
+
+        env = get_env_vars_dict(c_by_name["git-sync"].get("env"))
+        assert env["GIT_SSH_KEY_FILE"] == "/etc/git-secret/ssh/gitSshKey"
+        assert env["GIT_KNOWN_HOSTS"] == "false"
+        assert "GIT_SSH_KNOWN_HOSTS_FILE" not in env
 
     def test_gsr_deployment_https_none(self, kube_version):
         """https-none (public repo): GIT_SYNC_AUTH_TYPE is set but no credentials are mounted."""
@@ -393,7 +452,7 @@ class TestGitSyncRelayDeployment:
         assert not any(v["name"] == "git-https-secret" for v in volumes)
         env = get_env_vars_dict(c_by_name["git-sync"].get("env"))
         assert env["GIT_SYNC_SSH"] == "true"
-        assert env["GIT_SSH_KEY_FILE"] == "/etc/git-secret/ssh"
+        assert env["GIT_SSH_KEY_FILE"] == "/etc/git-secret/ssh/gitSshKey"
         assert "GIT_SYNC_HTTPS_SECRET_DIR" not in env
 
     def test_gsr_deployment_https_pat_without_secret_degrades(self, kube_version):
