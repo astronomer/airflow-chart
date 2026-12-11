@@ -74,3 +74,9 @@ Once you have those values set up in your values.yaml file, you can install the 
 ```sh
 helm install airflow . -n aftest -f values.yaml  # where `.` is the root of this repository checked out to your filesystem
 ```
+
+### Rotate the ssh key or change known_hosts
+
+No restart is needed. The ssh private key Secret is mounted at `/etc/git-secret/ssh/` and the known_hosts ConfigMap at `/etc/git-secret/known-hosts/`, both as whole directories, so kubelet updates the files in the running pod, usually within a minute, and the relay reads them again on its next sync. To rotate the key, replace the `gitSshKey` entry in the Secret named by `sshPrivateKeySecretName`. To change known_hosts, update `gitSyncRelay.repo.knownHosts` and run `helm upgrade`.
+
+Neither file may be mounted with `subPath`, because kubelet never updates a `subPath` mount.

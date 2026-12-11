@@ -613,6 +613,42 @@ The same index is used in customCaVolumeMounts so each mount matches its volume.
 {{- end }}
 
 {{/*
+git-sync SSH credentials. The key Secret and the known_hosts ConfigMap are mounted as
+whole directories, never with subPath, because kubelet does not update subPath mounts.
+The relay re-reads both files on every sync. No-op without repo.sshPrivateKeySecretName.
+*/}}
+{{- define "gitSyncRelay.sshVolumeMounts" }}
+{{- if .Values.gitSyncRelay.repo.sshPrivateKeySecretName }}
+- name: git-secret
+  mountPath: /etc/git-secret/ssh
+  readOnly: true
+{{- if .Values.gitSyncRelay.repo.knownHosts }}
+- name: {{ .Release.Name }}-git-sync-config
+  mountPath: /etc/git-secret/known-hosts
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "gitSyncRelay.sshEnv" }}
+{{- if .Values.gitSyncRelay.repo.sshPrivateKeySecretName }}
+- name: GIT_SYNC_SSH
+  value: "true"
+- name: GIT_SSH_KEY_FILE
+  value: "/etc/git-secret/ssh/gitSshKey"
+{{- if .Values.gitSyncRelay.repo.knownHosts }}
+- name: GIT_KNOWN_HOSTS
+  value: "true"
+- name: GIT_SSH_KNOWN_HOSTS_FILE
+  value: "/etc/git-secret/known-hosts/known_hosts"
+{{- else }}
+- name: GIT_KNOWN_HOSTS
+  value: "false"
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 dag-deploy pod-level securityContext
 Strips fsGroup and runAsUser on OpenShift to comply with restricted-v2 SCC.
 */}}
