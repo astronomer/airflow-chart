@@ -509,26 +509,55 @@ Auth cache path configuration for nginx http block
 {{- define "airflow.nginx_auth_cache_path" -}}
 {{- if .Values.authSidecar.authCache.enabled }}
 proxy_cache_path /tmp/nginx-auth-cache levels=1:2 keys_zone=auth_cache:10m max_size=128m inactive=15m use_temp_path=off;
+# A request with neither credential Houston reads has nothing to key a cached answer on,
+# so its answer is never stored in or served from the cache.
+map "$http_authorization$http_cookie" $auth_cache_skip {
+  default 0;
+  ""      1;
+}
 {{- end }}
 {{- end }}
 
 {{/*
-Auth cache settings for nginx auth location block
+Auth cache settings for nginx auth location block. Houston reads the Authorization header
+before the cookie, so the cache key always starts with it, whatever authCache.key says.
 */}}
 {{- define "airflow.nginx_auth_cache" -}}
 {{- if .Values.authSidecar.authCache.enabled }}
-proxy_cache auth_cache;
-proxy_cache_key {{ .Values.authSidecar.authCache.key | quote }};
+{{- $clauses := list }}
 {{- range $raw := splitList "," (.Values.authSidecar.authCache.duration | default "") }}
 {{- $clause := trim $raw }}
 {{- if $clause }}
-proxy_cache_valid {{ $clause }};
+{{- $clauses = append $clauses $clause }}
 {{- end }}
+{{- end }}
+{{- if not $clauses }}
+{{- fail "authSidecar.authCache.duration needs at least one \"<codes> <time>\" clause, such as \"200 15m\", when authSidecar.authCache.enabled is true" }}
+{{- end }}
+proxy_cache auth_cache;
+proxy_cache_key {{ printf "$http_authorization|%s" .Values.authSidecar.authCache.key | quote }};
+proxy_cache_bypass $auth_cache_skip;
+proxy_no_cache $auth_cache_skip;
+{{- range $clauses }}
+proxy_cache_valid {{ . }};
 {{- end }}
 proxy_cache_methods GET HEAD;
 proxy_buffering on;
 {{- end }}
 proxy_set_header            Cookie                  $http_cookie;
+{{- end -}}
+
+{{/*
+Auth cache annotations for the NGINX Ingress Controller's auth subrequest. Houston reads the
+Authorization header before the cookie, so the key always starts with it, whatever
+ingress.authCache.key says. ingress-nginx accepts only nginx variables in the key, so there
+is no separator, and it adds the host and auth path to the key itself.
+*/}}
+{{- define "airflow.ingress_auth_cache_annotations" -}}
+{{- if .Values.ingress.authCache.enabled -}}
+"nginx.ingress.kubernetes.io/auth-cache-key": {{ printf "$http_authorization%s" .Values.ingress.authCache.key | quote }}
+"nginx.ingress.kubernetes.io/auth-cache-duration": {{ .Values.ingress.authCache.duration | quote }}
+{{- end -}}
 {{- end -}}
 
 {{/*

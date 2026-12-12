@@ -1,5 +1,6 @@
 import pathlib
 import re
+from subprocess import CalledProcessError
 
 import pytest
 
@@ -320,7 +321,6 @@ class TestAuthSidecar:
             ("200 5s, 202 5s", ["proxy_cache_valid 200 5s;", "proxy_cache_valid 202 5s;"]),
             ("200 15m", ["proxy_cache_valid 200 15m;"]),
             (" 200 5s , , 401 403 1m , ", ["proxy_cache_valid 200 5s;", "proxy_cache_valid 401 403 1m;"]),
-            ("", []),
         ],
     )
     def test_auth_sidecar_auth_cache_duration_clauses(self, kube_version, duration, expected_directives):
@@ -337,6 +337,59 @@ class TestAuthSidecar:
         assert len(docs) == 1
         directives = re.findall(r"proxy_cache_valid\b[^\n]*", docs[0]["data"]["nginx.conf"])
         assert directives == expected_directives
+
+    @pytest.mark.parametrize("duration", ["", " , , "])
+    def test_auth_sidecar_auth_cache_refuses_a_duration_with_no_clauses(self, kube_version, duration):
+        """Test an enabled cache with no duration clause fails the render, since nginx would cache nothing"""
+        with pytest.raises(CalledProcessError) as error:
+            render_chart(
+                kube_version=kube_version,
+                values={"authSidecar": {"enabled": True, "authCache": {"enabled": True, "duration": duration}}},
+                show_only=["templates/webserver/webserver-auth-sidecar-configmap.yaml"],
+            )
+        assert "authSidecar.authCache.duration needs at least one" in error.value.stderr.decode()
+
+    @pytest.mark.parametrize(
+        "key,expected_key",
+        [
+            (None, "$http_authorization|$http_cookie|$host"),
+            ("$cookie__session", "$http_authorization|$cookie__session"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "template,extra_values",
+        [
+            ("templates/webserver/webserver-auth-sidecar-configmap.yaml", {}),
+            ("templates/api-server/api-server-auth-sidecar-configmap.yaml", {"airflow": {"airflowVersion": "3.0.0"}}),
+            ("templates/dag-deploy/dag-server-auth-sidecar-configmap.yaml", {"dagDeploy": {"enabled": True}}),
+            ("templates/flower/flower-auth-sidecar-configmap.yaml", {"airflow": {"executor": "CeleryExecutor"}}),
+            (
+                "templates/git-sync-relay/git-sync-relay-auth-sidecar-configmap.yaml",
+                {"gitSyncRelay": {"enabled": True, "repoFetchMode": "webhook"}},
+            ),
+        ],
+    )
+    def test_auth_sidecar_auth_cache_keys_on_the_credential(self, kube_version, key, expected_key, template, extra_values):
+        """Test the cache key always starts with Authorization, and a request with no credential skips the cache.
+
+        Houston reads Authorization before the cookie. A key without it gave every token client and every
+        anonymous request the same cached answer.
+        """
+        auth_cache = {"enabled": True}
+        if key is not None:
+            auth_cache["key"] = key
+        docs = render_chart(
+            kube_version=kube_version,
+            values={"authSidecar": {"enabled": True, "authCache": auth_cache}, **extra_values},
+            show_only=[template],
+        )
+        assert len(docs) == 1
+        nginx_conf = docs[0]["data"]["nginx.conf"]
+
+        assert re.findall(r"proxy_cache_key\s[^\n]*", nginx_conf) == [f'proxy_cache_key "{expected_key}";']
+        assert re.search(r'map "\$http_authorization\$http_cookie" \$auth_cache_skip \{\s*default 0;\s*""\s+1;\s*\}', nginx_conf)
+        assert re.findall(r"proxy_cache_bypass \$auth_cache_skip;", nginx_conf) == ["proxy_cache_bypass $auth_cache_skip;"]
+        assert re.findall(r"proxy_no_cache \$auth_cache_skip;", nginx_conf) == ["proxy_no_cache $auth_cache_skip;"]
 
     @pytest.mark.parametrize("auth_cache_enabled,expected_value", [(True, "on"), (False, "off")])
     @pytest.mark.parametrize(

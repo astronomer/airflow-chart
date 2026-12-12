@@ -134,6 +134,49 @@ class TestIngress:
         assert ingressAnnotations == docs[0]["metadata"]["annotations"]
         assert docs[0]["spec"]["tls"][0]["secretName"] == tls_secret_name
 
+    @pytest.mark.parametrize(
+        "key,expected_key",
+        [(None, "$http_authorization$http_cookie"), ("$cookie__session", "$http_authorization$cookie__session")],
+    )
+    @pytest.mark.parametrize(
+        "template,annotations_value,component",
+        [
+            ("templates/ingress.yaml", "webserverAnnotations", "airflow-ingress"),
+            ("templates/ingress.yaml", "flowerAnnotations", "flower-ingress"),
+            ("templates/dag-deploy/dag-server-ingress.yaml", "dagServerAnnotations", "dag-server-ingress"),
+        ],
+    )
+    def test_airflow_ingress_auth_cache_keys_on_authorization(
+        self, kube_version, key, expected_key, template, annotations_value, component
+    ):
+        """Test the ingress-nginx auth cache key always starts with Authorization, next to the other annotations.
+
+        ingress-nginx refuses anything but nginx variables in the key, so there is no separator.
+        """
+        auth_cache = {"enabled": True}
+        if key is not None:
+            auth_cache["key"] = key
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only=template,
+            values={
+                "airflow": {"executor": "CeleryExecutor"},
+                "ingress": {
+                    "enabled": True,
+                    "baseDomain": "example.com",
+                    "authCache": auth_cache,
+                    annotations_value: {"kubernetes.io/ingress.class": "default"},
+                },
+                "dagDeploy": {"enabled": True},
+            },
+        )
+        (doc,) = (d for d in docs if d["metadata"]["labels"]["component"] == component)
+        assert doc["metadata"]["annotations"] == {
+            "kubernetes.io/ingress.class": "default",
+            "nginx.ingress.kubernetes.io/auth-cache-key": expected_key,
+            "nginx.ingress.kubernetes.io/auth-cache-duration": "200 15m, 401 403 1m",
+        }
+
     def test_airflow_ingress_global_base_domain_dual_hosts(self, kube_version):
         """CP HA: globalBaseDomain adds a parallel host rule + TLS SAN per component."""
         docs = render_chart(
