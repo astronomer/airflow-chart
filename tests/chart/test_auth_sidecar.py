@@ -261,8 +261,13 @@ class TestAuthSidecar:
         c_by_name = get_containers_by_name(docs[0])
         assert c_by_name["auth-proxy"]["resources"] == resources
 
-    def test_auth_sidecar_config_with_git_sync_server_enabled(self, kube_version):
-        """Test logging sidecar config with defaults"""
+    @pytest.mark.parametrize("auth_cache_enabled", [True, False])
+    def test_auth_sidecar_config_with_git_sync_server_enabled(self, kube_version, auth_cache_enabled):
+        """Test the git-sync relay auth sidecar config, which authCache leaves alone.
+
+        The relay sidecar proxies webhooks straight to the relay, with no Houston auth subrequest. The
+        cache key has no path, so caching there served one path's answer for another.
+        """
         resources = {
             "requests": {"cpu": 99.9, "memory": "777Mi"},
             "limits": {"cpu": 66.6, "memory": "888Mi"},
@@ -291,7 +296,7 @@ class TestAuthSidecar:
             kube_version=kube_version,
             values={
                 "gitSyncRelay": {"enabled": True, "repoFetchMode": "webhook"},
-                "authSidecar": {"enabled": True, "resources": resources, "authCache": {"enabled": True}},
+                "authSidecar": {"enabled": True, "resources": resources, "authCache": {"enabled": auth_cache_enabled}},
             },
             show_only=[
                 "templates/git-sync-relay/git-sync-relay-deployment.yaml",
@@ -311,8 +316,9 @@ class TestAuthSidecar:
         assert docs[1]["metadata"]["name"] == "release-name-git-sync-relay"
         assert authSidecarServicePorts in docs[1]["spec"]["ports"]
 
-        nginx_conf = pathlib.Path("tests/chart/test_data/git-sync-relay-auth-sidecar-nginx-cache.conf").read_text()
+        nginx_conf = pathlib.Path("tests/chart/test_data/git-sync-relay-auth-sidecar-nginx.conf").read_text()
         assert nginx_conf in docs[2]["data"]["nginx.conf"]
+        assert "proxy_cache" not in docs[2]["data"]["nginx.conf"]
 
     @pytest.mark.parametrize(
         "duration,expected_directives",
@@ -363,10 +369,6 @@ class TestAuthSidecar:
             ("templates/api-server/api-server-auth-sidecar-configmap.yaml", {"airflow": {"airflowVersion": "3.0.0"}}),
             ("templates/dag-deploy/dag-server-auth-sidecar-configmap.yaml", {"dagDeploy": {"enabled": True}}),
             ("templates/flower/flower-auth-sidecar-configmap.yaml", {"airflow": {"executor": "CeleryExecutor"}}),
-            (
-                "templates/git-sync-relay/git-sync-relay-auth-sidecar-configmap.yaml",
-                {"gitSyncRelay": {"enabled": True, "repoFetchMode": "webhook"}},
-            ),
         ],
     )
     def test_auth_sidecar_auth_cache_keys_on_the_credential(self, kube_version, key, expected_key, template, extra_values):

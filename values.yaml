@@ -746,6 +746,7 @@ authSidecar:
   # Auth request caching for authSidecar deployments
   # Reduces load on Houston by caching /v1/authorization responses
   # Only applies when using authSidecar (authSidecar.enabled: true)
+  # Caches only Houston's answers to the auth subrequest. The git-sync relay sidecar has none.
   authCache:
     # Enable auth response caching
     enabled: false
