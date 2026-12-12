@@ -550,12 +550,15 @@ proxy_set_header            Cookie                  $http_cookie;
 {{/*
 Auth cache annotations for the NGINX Ingress Controller's auth subrequest. Houston reads the
 Authorization header before the cookie, so the key always starts with it, whatever
-ingress.authCache.key says. ingress-nginx accepts only nginx variables in the key, so there
-is no separator, and it adds the host and auth path to the key itself.
+ingress.authCache.key says. An underscore follows it, so one token sent in Authorization and
+the same token sent in the cookie get separate entries. ingress-nginx allows only letters,
+digits, -, _, $, { and } in the key, and a token can hold any of them, so a request that splits
+a token across both headers can still match that token's entry. Building one takes the whole
+token, which Houston would accept anyway. ingress-nginx adds the host and auth path itself.
 */}}
 {{- define "airflow.ingress_auth_cache_annotations" -}}
 {{- if .Values.ingress.authCache.enabled -}}
-"nginx.ingress.kubernetes.io/auth-cache-key": {{ printf "$http_authorization%s" .Values.ingress.authCache.key | quote }}
+"nginx.ingress.kubernetes.io/auth-cache-key": {{ printf "${http_authorization}_%s" .Values.ingress.authCache.key | quote }}
 "nginx.ingress.kubernetes.io/auth-cache-duration": {{ .Values.ingress.authCache.duration | quote }}
 {{- end -}}
 {{- end -}}

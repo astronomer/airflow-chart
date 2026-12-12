@@ -834,9 +834,9 @@ ingress:
     enabled: false
 
     # Cache key - identifies one caller's cached answer
-    # The chart always puts $http_authorization first, as "$http_authorization<key>",
+    # The chart always puts $http_authorization first, as "${http_authorization}_<key>",
     # because Houston reads the Authorization header before the cookie. ingress-nginx
-    # accepts only nginx variables here, with no separators, and adds the host itself.
+    # allows only letters, digits, -, _, $, { and } here, and adds the host itself.
     key: "$http_cookie"
 
     # Cache duration per HTTP response code

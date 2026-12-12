@@ -1,9 +1,19 @@
+import re
+
 import pytest
 
 from tests import supported_k8s_versions
 from tests.utils.chart import render_chart
 
 tls_secret_name = "astronomer-tls"
+
+# ingress-nginx's validator for the auth-cache-key annotation (parser.NGINXVariable).
+INGRESS_NGINX_AUTH_CACHE_KEY = re.compile(r"^[A-Za-z0-9\-\_\$\{\}]*$")
+
+
+def expand_nginx_variables(template, variables):
+    """Expand $name and ${name} the way nginx does, with an unset variable empty."""
+    return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: variables.get(m.group(1) or m.group(2), ""), template)
 
 
 @pytest.mark.parametrize("kube_version", supported_k8s_versions)
@@ -136,7 +146,10 @@ class TestIngress:
 
     @pytest.mark.parametrize(
         "key,expected_key",
-        [(None, "$http_authorization$http_cookie"), ("$cookie__session", "$http_authorization$cookie__session")],
+        [
+            (None, "${http_authorization}_$http_cookie"),
+            ("$cookie__session", "${http_authorization}_$cookie__session"),
+        ],
     )
     @pytest.mark.parametrize(
         "template,annotations_value,component",
@@ -149,10 +162,7 @@ class TestIngress:
     def test_airflow_ingress_auth_cache_keys_on_authorization(
         self, kube_version, key, expected_key, template, annotations_value, component
     ):
-        """Test the ingress-nginx auth cache key always starts with Authorization, next to the other annotations.
-
-        ingress-nginx refuses anything but nginx variables in the key, so there is no separator.
-        """
+        """Test the ingress-nginx auth cache key always starts with Authorization, next to the other annotations."""
         auth_cache = {"enabled": True}
         if key is not None:
             auth_cache["key"] = key
@@ -176,6 +186,41 @@ class TestIngress:
             "nginx.ingress.kubernetes.io/auth-cache-key": expected_key,
             "nginx.ingress.kubernetes.io/auth-cache-duration": "200 15m, 401 403 1m",
         }
+
+    def test_airflow_ingress_auth_cache_key_tells_the_headers_apart(self, kube_version):
+        """Test a token sent in Authorization and the same token sent as the cookie get separate cache entries.
+
+        With no separator both expanded to the same key, so a request whose Cookie header held another
+        caller's token got that caller's cached answer, though Houston only reads its own session cookie.
+        """
+        docs = render_chart(
+            kube_version=kube_version,
+            show_only="templates/ingress.yaml",
+            values={
+                "ingress": {
+                    "enabled": True,
+                    "baseDomain": "example.com",
+                    "authCache": {"enabled": True},
+                    "webserverAnnotations": {
+                        "nginx.ingress.kubernetes.io/auth-url": "https://houston.example.com/v1/authorization"
+                    },
+                },
+            },
+        )
+        (doc,) = docs
+        key = doc["metadata"]["annotations"]["nginx.ingress.kubernetes.io/auth-cache-key"]
+        assert INGRESS_NGINX_AUTH_CACHE_KEY.match(key)
+
+        requests = [
+            {},
+            {"http_authorization": "Bearer T"},
+            {"http_cookie": "Bearer T"},
+            {"http_authorization": "Bearer U"},
+            {"http_cookie": "_session=T"},
+            {"http_authorization": "Bearer T", "http_cookie": "_session=T"},
+        ]
+        keys = [expand_nginx_variables(key, headers) for headers in requests]
+        assert len(set(keys)) == len(keys)
 
     def test_airflow_ingress_global_base_domain_dual_hosts(self, kube_version):
         """CP HA: globalBaseDomain adds a parallel host rule + TLS SAN per component."""
