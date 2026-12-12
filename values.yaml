@@ -746,16 +746,20 @@ authSidecar:
   # Auth request caching for authSidecar deployments
   # Reduces load on Houston by caching /v1/authorization responses
   # Only applies when using authSidecar (authSidecar.enabled: true)
+  # Caches only Houston's answers to the auth subrequest. The git-sync relay sidecar has none.
   authCache:
     # Enable auth response caching
     enabled: false
 
-    # Cache key - identifies unique users for caching
-    # Default uses session cookies to uniquely identify users
-    key: "$http_cookie"
+    # Cache key - identifies one caller's cached answer
+    # The chart always puts $http_authorization first, as "$http_authorization|<key>",
+    # because Houston reads the Authorization header before the cookie. A request that
+    # carries neither is never cached.
+    key: "$http_cookie|$host"
 
     # Cache duration per HTTP response code
     # Format: "code1 duration1, code2 duration2, ..."
+    # At least one clause is required when the cache is enabled
     # Success responses (200) cached for 15 minutes
     # Auth failures (401, 403) cached for 1 minute to allow quick retry
     # Note: Cached credentials may remain valid for the duration specified,
@@ -830,8 +834,10 @@ ingress:
     # Enable auth response caching
     enabled: false
 
-    # Cache key - identifies unique users for caching
-    # Default uses session cookies to uniquely identify users
+    # Cache key - identifies one caller's cached answer
+    # The chart always puts $http_authorization first, as "${http_authorization}_<key>",
+    # because Houston reads the Authorization header before the cookie. ingress-nginx
+    # allows only letters, digits, -, _, $, { and } here, and adds the host itself.
     key: "$http_cookie"
 
     # Cache duration per HTTP response code
